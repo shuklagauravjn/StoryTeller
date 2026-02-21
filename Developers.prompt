@@ -1,0 +1,255 @@
+You are to generate a fully local, production-style multi-agent system in Python.
+
+The system must implement:
+- Agent self-registration
+- OIDC-based authentication
+- Inter-agent orchestration
+- Conversation logging
+- Local LLM inference via LM Studio (Mistral model)
+- No internet calls allowed
+
+HARD CONSTRAINTS
+- The solution must run 100% locally.
+- Do NOT call OpenAI or any cloud APIs.
+- LLM must connect ONLY to:
+  - http://localhost:1234/v1/chat/completions
+- Use an open-source OIDC identity provider (assume already running).
+- Validate JWT using JWKS (do not mock auth).
+- Architecture must follow clean / hexagonal principles.
+- Use FastAPI + asyncio + SQLite only.
+- All agent interactions must be logged to disk.
+
+SYSTEM OVERVIEW
+We are building a multi-agent storytelling platform.
+
+Actors:
+- Human User (authenticated)
+- User Assistant Agent (represents human)
+- Story Writer Agent (creates story using LLM)
+
+AUTHENTICATION FLOW
+- Users and agents authenticate via OIDC login.
+- Receive:
+  - access_token
+  - refresh_token
+- Every request must validate the access_token.
+- Extract sub as the identity ID.
+
+AGENT REGISTRATION (SELF-SERVICE)
+When an agent is first used, it must automatically register itself in the system.
+
+Agent Table (SQLite)
+agents (
+    agent_id TEXT PRIMARY KEY,
+    name TEXT,
+    type TEXT,
+    owner_id TEXT,
+    capabilities TEXT,
+    created_at TEXT
+)
+
+Agents must self-register if not already present.
+
+AGENTS TO IMPLEMENT
+1) UserAssistantAgent
+
+Responsibilities:
+- Accept user's prompt
+- Ask clarification:
+  - What genre should this be? (comic / thriller / drama)
+- Coordinate with StoryWriterAgent
+- Evaluate responses
+- Request rewrites if needed
+- Approve final story
+
+2) StoryWriterAgent
+
+Responsibilities:
+- Receive structured request
+- Call LM Studio (Mistral)
+- Generate story
+- Return result ONLY (no evaluation)
+
+AGENT MESSAGE FORMAT
+Agents must communicate using structured async messages:
+
+class AgentMessage(BaseModel):
+    conversation_id: str
+    sender: str
+    receiver: str
+    message_type: str
+    content: str
+    timestamp: datetime
+
+CONVERSATION LOGGING (MANDATORY)
+Every interaction must be appended to:
+- /logs/conversations/<conversation_id>.log
+
+Format:
+[TIME] sender -> receiver
+TYPE: REQUEST
+CONTENT:
+....
+-----------------------------------
+
+Must log:
+- User input
+- Agent questions
+- LLM prompts
+- LLM responses
+- Approval cycle
+
+LM STUDIO CLIENT
+Implement a reusable connector:
+
+class LMStudioClient:
+    async def generate(self, messages: list[dict]) -> str:
+        ...
+
+POST to:
+- http://localhost:1234/v1/chat/completions
+
+Payload:
+{
+  "model": "mistral",
+  "messages": [...],
+  "temperature": 0.7
+}
+
+NO SDKs. Use httpx.
+
+ORCHESTRATION LOOP
+Implement async orchestration:
+- User -> AssistantAgent
+- Assistant -> asks genre
+- Assistant -> sends enriched prompt to StoryAgent
+- StoryAgent -> calls LM Studio
+- StoryAgent -> returns story
+- Assistant -> evaluates
+- If not good -> request rewrite
+- Else finalize
+
+API ENDPOINT
+Create authenticated endpoint:
+- POST /story/start
+- Authorization: Bearer <token>
+
+Request:
+{
+  "prompt": "A mysterious event happened..."
+}
+
+Response:
+{
+  "story": "...final approved story..."
+}
+
+REQUIRED PROJECT STRUCTURE
+multi_agent/
+ ├── api/
+ ├── auth/
+ ├── agents/
+ ├── orchestration/
+ ├── repository/
+ ├── llm/
+ ├── logging/
+ ├── db/
+ ├── config.py
+ └── main.py
+
+Also include at repo root:
+- main.py (exports app from multi_agent.main for `uvicorn main:app --reload`)
+- requirements.txt
+- .env.example
+- README.md
+- docker-compose.yml
+- dex/config.yaml
+
+TECH STACK
+- Python 3.11+
+- FastAPI
+- httpx
+- Pydantic
+- SQLite
+- asyncio
+- python-jose (JWT validation)
+
+EXTENSIBILITY REQUIREMENT
+New agents must be pluggable by simply adding:
+
+class NewAgent(BaseAgent):
+    capabilities = [...]
+
+No rewrite of orchestration allowed.
+
+DEX DOCKER REQUIREMENTS
+Generate a minimal local Dex setup:
+
+1) docker-compose.yml
+- service name: dex
+- image: ghcr.io/dexidp/dex:v2.41.1
+- command: ["dex", "serve", "/etc/dex/config.yaml"]
+- port mapping: 5556:5556
+- mount:
+  - ./dex/config.yaml:/etc/dex/config.yaml:ro
+  - named volume dex_data:/var/dex
+
+2) dex/config.yaml
+- issuer: http://localhost:5556
+- sqlite storage at /var/dex/dex.db
+- web http listener 0.0.0.0:5556
+- enablePasswordDB: true
+- static client:
+  - id: story-api
+  - secret: story-secret
+  - redirect URI: http://localhost:9999/callback
+- static test user:
+  - email: demo@example.com
+  - username: demo
+  - userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
+  - bcrypt password hash for Passw0rd!
+
+CONFIG REQUIREMENTS
+In `.env.example`, include:
+- APP_NAME
+- ENVIRONMENT
+- DATABASE_PATH
+- LOGS_DIR=/logs/conversations
+- OIDC_ISSUER=http://localhost:5556
+- OIDC_JWKS_URL=http://localhost:5556/keys
+- OIDC_AUDIENCE=story-api
+- OIDC_ALGORITHMS=RS256
+- OIDC_JWKS_CACHE_TTL_SECONDS
+- LM_STUDIO_URL=http://localhost:1234/v1/chat/completions
+- LM_STUDIO_MODEL=mistral
+- LM_STUDIO_TEMPERATURE=0.7
+- LM_STUDIO_TIMEOUT_SECONDS
+- MAX_REWRITE_ATTEMPTS
+
+Enforce in code:
+- LM Studio URL must be exactly `http://localhost:1234/v1/chat/completions`.
+- OIDC issuer and JWKS URL must point to localhost/127.0.0.1/::1.
+
+README REQUIREMENTS
+README.md must include:
+- Setup and run instructions for Windows PowerShell and macOS/Linux
+- Create `.env` from `.env.example`
+- Start command: uvicorn main:app --reload
+- Dex prerequisite notes
+- Example token flow using Dex `/token` (password grant) with static client/user
+- Example authenticated curl call to `POST /story/start`
+
+EXPECTED OUTPUT
+Generate:
+- Complete runnable code
+- requirements.txt
+- .env.example
+- DB initialization
+- Instructions to run:
+  - uvicorn main:app --reload
+
+IMPORTANT
+This is an offline-first agent system, not a demo script.
+Write production-quality modular code with clear separation of concerns.
+
+End of instructions.

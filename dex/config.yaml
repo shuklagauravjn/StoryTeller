@@ -1,0 +1,28 @@
+issuer: http://localhost:5556
+
+storage:
+  type: sqlite3
+  config:
+    file: /var/dex/dex.db
+
+web:
+  http: 0.0.0.0:5556
+
+enablePasswordDB: true
+
+oauth2:
+  passwordConnector: local
+
+staticClients:
+  - id: story-api
+    name: Story API
+    secret: story-secret
+    redirectURIs:
+      - http://localhost:9999/callback
+
+staticPasswords:
+  - email: demo@example.com
+    # bcrypt hash for password: Passw0rd!
+    hash: $2b$10$CBfjMQ/XjXnnlbNDJzpCluZ82fLA746IGXgqjfM6ofaFvgLGW3G3O
+    username: demo
+    userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
